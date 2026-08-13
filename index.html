@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>🐱 Mèo Ăn Mồi – Nhiều Người Chơi</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #cdeea0;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  * { user-select: none; -webkit-user-select: none; }
+  #nameOverlay {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 10;
+  }
+  #nameOverlay.hidden { display: none; }
+  .nameBox {
+    background: #fffdf5;
+    border-radius: 16px;
+    padding: 26px 30px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.45);
+    text-align: center;
+    width: min(340px, 82vw);
+  }
+  #nameTitle { font: 800 18px system-ui, sans-serif; margin-bottom: 6px; }
+  #nameSub { font: 600 12px system-ui, sans-serif; color: #7a6a4a; margin-bottom: 14px; }
+  #nameInput {
+    width: 100%; box-sizing: border-box;
+    font: 600 16px system-ui, sans-serif;
+    padding: 10px 12px;
+    border: 2px solid #ccc;
+    border-radius: 10px;
+    outline: none;
+    text-align: center;
+    user-select: text; -webkit-user-select: text;
+  }
+  #nameInput:focus { box-shadow: 0 0 0 3px rgba(0,0,0,0.08); }
+  #nameOk {
+    margin-top: 16px;
+    font: 800 15px system-ui, sans-serif;
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 28px;
+    cursor: pointer;
+  }
+  .nameHint { font: 600 11px system-ui, sans-serif; color: #9a8a6a; margin-top: 10px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="nameOverlay" class="hidden">
+  <div class="nameBox">
+    <div id="nameTitle">Nhập tên</div>
+    <div id="nameSub">Tên sẽ hiển thị trên đầu mèo của bạn</div>
+    <input id="nameInput" maxlength="14" autocomplete="off" />
+    <div><button id="nameOk">OK</button></div>
+    <div class="nameHint">Enter để lưu • Esc để bỏ qua</div>
+  </div>
+</div>
+<script>
+'use strict';
+
+/* ==================== CANVAS ==================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const dpr = Math.min(window.devicePixelRatio || 1, 2);
+let W = 0, H = 0;
+let grass = [], flowers = [], clouds = [];
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function resizeAll() { resize(); buildScene(); }
+window.addEventListener('resize', resizeAll);
+resizeAll();
+
+// Nếu canvas load trong khung 0x0 (như iframe của Preview) mà không có sự kiện
+// resize, hãy tự đo lại ngay khi có kích thước thật.
+function ensureSized() {
+  const w = window.innerWidth, h = window.innerHeight;
+  if (w > 0 && h > 0 && (w !== W || h !== H)) resizeAll();
+}
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(ensureSized).observe(canvas);
+} else {
+  setInterval(ensureSized, 500);
+}
+
+/* ==================== CẤU HÌNH ==================== */
+const ROUND_TIME = 45;   // giây mỗi vòng
+const MATCH_WINS = 2;    // thắng đủ số vòng này thì vô địch
+
+// Định nghĩa từng người chơi: màu, bộ mèo, phím điều khiển
+const PLAYER_DEFS = [
+  { name: 'Mèo 1', color: '#ff6b35', emojis: ['🐱', '😺', '😸', '😻', '🐈', '😼'],
+    keys: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' }, hint: 'W A S D' },
+  { name: 'Mèo 2', color: '#4d96ff', emojis: ['🐈‍⬛', '😾', '😿', '🙀', '😽', '😺'],
+    keys: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' }, hint: '↑ ↓ ← →' },
+  { name: 'Mèo 3', color: '#6bcb77', emojis: ['🐈', '😼', '😻', '😸', '😺', '🐱'],
+    keys: { up: 'KeyI', down: 'KeyK', left: 'KeyJ', right: 'KeyL' }, hint: 'I J K L' },
+  { name: 'Mèo 4', color: '#c084fc', emojis: ['😽', '🙀', '😿', '😾', '🐈‍⬛', '😺'],
+    keys: { up: 'Numpad8', down: 'Numpad2', left: 'Numpad4', right: 'Numpad6' }, hint: '8 4 2 6 (numpad)' },
+];
+
+// Tên người chơi (đổi được qua ô nhập tên), giữ nguyên giữa các trận
+let playerNames = PLAYER_DEFS.map(d => d.name);
+
+// humanSlots[i] = true nếu người chơi i là người thật (gõ phím), false = AI.
+// Người chơi 1 (i = 0) luôn là người thật.
+let humanSlots = [true, true, true, true];
+const AI_NAMES = ['Mimi', 'Bông', 'Nô', 'Miu'];
+
+const FOOD_EMOJIS = ['🐟', '🍣', '🍤', '🧀', '🍖', '🍗', '🐁', '🥫'];
+const SPECIAL_EMOJIS = ['🐠', '⭐', '✨'];
+
+// Số mồi cần ăn để lên cấp kế tiếp
+function reqFor(level) { return 5 + (level - 1) * 3; }
+// Tốc độ mồi xuất hiện tăng theo số người chơi
+function spawnIntervalFor(n) { return Math.max(0.5, 1.5 - n * 0.12); }
+
+/* ==================== TRẠNG THÁI TRÒ CHƠI ==================== */
+let state = 'menu';        // menu | countdown | playing | roundEnd | matchEnd
+let players = [];
+let numPlayers = 2;
+let round = 1;
+let countdown = 0;         // dùng cho đếm ngược 3-2-1 và thời gian vòng
+let lastCountInt = -1;
+let foods = [], particles = [], rings = [], floats = [];
+let time = 0;
+
+/* ==================== NỀN ==================== */
+function buildScene() {
+  grass = [];
+  for (let i = 0; i < 70; i++) {
+    grass.push({
+      x: Math.random() * W,
+      y: H * (0.55 + Math.random() * 0.45),
+      h: 10 + Math.random() * 22,
+      sway: Math.random() * Math.PI * 2,
+    });
+  }
+  flowers = [];
+  for (let i = 0; i < 10; i++) {
+    flowers.push({
+      x: Math.random() * W,
+      y: H * (0.6 + Math.random() * 0.38),
+      e: ['🌼', '🌷', '🌸', '🍄'][Math.floor(Math.random() * 4)],
+      s: 14 + Math.random() * 8,
+      sway: Math.random() * Math.PI * 2,
+    });
+  }
+  clouds = [];
+  for (let i = 0; i < 3; i++) {
+    clouds.push({ x: Math.random() * W, y: H * (0.06 + Math.random() * 0.2), s: 0.7 + Math.random() * 0.8, v: 8 + Math.random() * 10 });
+  }
+}
+
+/* ==================== ÂM THANH (WebAudio) ==================== */
+let audioCtx = null, muted = false;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+function beep(freq, dur, type = 'sine', vol = 0.12, delay = 0) {
+  if (!audioCtx || muted) return;
+  const t0 = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.02);
+}
+function sEat() { beep(520 + Math.random() * 260, 0.09, 'square', 0.05); }
+function sSpecial() { beep(880, 0.12, 'triangle', 0.1); beep(1320, 0.15, 'triangle', 0.08, 0.06); }
+function sLevel() { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.14, 'triangle', 0.1, i * 0.09)); }
+function sCount() { beep(660, 0.12, 'square', 0.1); }
+function sGo() { beep(990, 0.3, 'square', 0.12); }
+function sEnd() { [784, 659, 523].forEach((f, i) => beep(f, 0.18, 'triangle', 0.1, i * 0.12)); }
+
+/* ==================== NHẬP LIỆU ==================== */
+const keys = {};
+let menuButtons = [];
+
+/* ==================== Ô NHẬP TÊN ==================== */
+const nameOverlay = document.getElementById('nameOverlay');
+const nameInput = document.getElementById('nameInput');
+const nameTitle = document.getElementById('nameTitle');
+const nameSub = document.getElementById('nameSub');
+const nameOk = document.getElementById('nameOk');
+let nameQueue = [];
+let nameCurrentIdx = 0;
+let nameDoneCallback = null;
+
+function isNaming() { return !nameOverlay.classList.contains('hidden'); }
+
+function nameNext() {
+  if (nameQueue.length === 0) {
+    const cb = nameDoneCallback;
+    nameDoneCallback = null;
+    if (cb) cb();
+    return;
+  }
+  showNameDialog(nameQueue.shift());
+}
+
+function showNameDialog(idx) {
+  nameCurrentIdx = idx;
+  const def = PLAYER_DEFS[idx];
+  nameTitle.textContent = 'Nhập tên ' + def.name;
+  nameTitle.style.color = def.color;
+  nameSub.textContent = nameQueue.length > 0
+    ? 'Còn ' + nameQueue.length + ' người chơi cần đặt tên'
+    : (players.some(p => p.isAI) ? 'Mèo 🤖 AI đã có tên sẵn' : 'Tên sẽ hiển thị trên đầu mèo của bạn');
+  nameInput.value = playerNames[idx] || def.name;
+  nameInput.style.borderColor = def.color;
+  nameOk.style.background = def.color;
+  nameOverlay.classList.remove('hidden');
+  nameInput.focus();
+  nameInput.select();
+}
+
+function confirmName() {
+  const name = nameInput.value.trim().slice(0, 14) || PLAYER_DEFS[nameCurrentIdx].name;
+  playerNames[nameCurrentIdx] = name;
+  if (players[nameCurrentIdx]) players[nameCurrentIdx].name = name;
+  closeNameDialog();
+  nameNext();
+}
+
+function closeNameDialog() {
+  nameOverlay.classList.add('hidden');
+  nameInput.blur();
+}
+
+nameOk.addEventListener('click', confirmName);
+nameInput.addEventListener('click', (e) => e.stopPropagation());
+nameInput.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') { e.preventDefault(); confirmName(); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeNameDialog(); nameNext(); }
+});
+
+function allKeysOf(p) {
+  return [p.keys.up, p.keys.down, p.keys.left, p.keys.right];
+}
+
+window.addEventListener('keydown', (e) => {
+  ensureAudio();
+  keys[e.code] = true;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyM') { muted = !muted; return; }
+  if (isNaming()) return; // đang gõ tên thì bỏ qua phím điều khiển game
+
+  if (state === 'menu') {
+    if (e.code === 'Digit2' || e.code === 'Numpad2') beginMatch(2);
+    if (e.code === 'Digit3' || e.code === 'Numpad3') beginMatch(3);
+    if (e.code === 'Digit4' || e.code === 'Numpad4') beginMatch(4);
+  } else if (state === 'roundEnd') {
+    nextRound();
+  } else if (state === 'matchEnd') {
+    state = 'menu';
+  }
+});
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+window.addEventListener('pointerdown', (e) => {
+  ensureAudio();
+  if (isNaming()) return;
+  if (state === 'menu') {
+    const x = e.clientX, y = e.clientY;
+    for (const b of menuButtons) {
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        if (b.type === 'aiToggle') { humanSlots[b.idx] = !humanSlots[b.idx]; return; }
+        beginMatch(b.n);
+        return;
+      }
+    }
+  } else if (state === 'roundEnd') {
+    nextRound();
+  } else if (state === 'matchEnd') {
+    const x = e.clientX, y = e.clientY;
+    for (const b of menuButtons) {
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        beginMatch(b.n);
+        return;
+      }
+    }
+    state = 'menu';
+  }
+});
+
+/* ==================== TẠO NGƯỜI CHƠI ==================== */
+function makePlayers(n) {
+  const spots = [
+    { x: 0.25, y: 0.3 },
+    { x: 0.75, y: 0.3 },
+    { x: 0.25, y: 0.7 },
+    { x: 0.75, y: 0.7 },
+  ];
+  const list = [];
+  for (let i = 0; i < n; i++) {
+    const def = PLAYER_DEFS[i];
+    const isAI = i > 0 && !humanSlots[i];
+    list.push({
+      ...def,
+      name: isAI ? AI_NAMES[i - 1] : (playerNames[i] || def.name),
+      isAI,
+      x: W * spots[i].x,
+      y: H * spots[i].y,
+      speed: 250, size: 44,
+      level: 1, progress: 0,
+      roundScore: 0,      // mồi ăn được trong vòng này
+      matchScore: 0,      // số vòng đã thắng
+      bob: 0, moving: false,
+      aiTimer: Math.random(), aiTarget: null,
+    });
+  }
+  return list;
+}
+
+function beginMatch(n) {
+  numPlayers = n;
+  round = 1;
+  players = makePlayers(n);
+  for (const p of players) p.matchScore = 0;
+  // Tự động mở ô nhập tên cho từng người chơi thật; mèo AI tự đặt tên sẵn.
+  nameQueue = [];
+  for (let i = 0; i < n; i++) {
+    if (!(i > 0 && !humanSlots[i])) nameQueue.push(i);
+  }
+  nameDoneCallback = () => startRound();
+  nameNext();
+}
+
+function startRound() {
+  foods = [];
+  particles = [];
+  rings = [];
+  floats = [];
+  for (const p of players) {
+    p.roundScore = 0;
+    p.level = 1;
+    p.progress = 0;
+    p.speed = 250;
+    p.size = 44;
+    p.moving = false;
+  }
+  state = 'countdown';
+  countdown = 3;
+  lastCountInt = -1;
+}
+
+function nextRound() {
+  round++;
+  startRound();
+}
+
+function endRound() {
+  sEnd();
+  // Tìm người thắng vòng (cao điểm nhất)
+  let best = -1, winner = null, draw = false;
+  for (const p of players) {
+    if (p.roundScore > best) { best = p.roundScore; winner = p; draw = false; }
+    else if (p.roundScore === best && p.roundScore > 0) draw = true;
+  }
+  if (!draw && winner) winner.matchScore++;
+  const champion = players.find(p => p.matchScore >= MATCH_WINS);
+  if (champion) {
+    state = 'matchEnd';
+    addFloat('🏆 ' + champion.name + ' VÔ ĐỊCH! 🏆', W / 2, H / 2 - 90, champion.color, 30);
+  } else {
+    state = 'roundEnd';
+  }
+}
+
+/* ==================== THẢ MỒI ==================== */
+function spawnFood() {
+  const special = Math.random() < 0.12;
+  let x, y, ok = false;
+  for (let i = 0; i < 8 && !ok; i++) {
+    const m = 60;
+    x = m + Math.random() * (W - m * 2);
+    y = m + Math.random() * (H - m * 2);
+    ok = true;
+    for (const p of players) {
+      if (Math.hypot(x - p.x, y - p.y) < 130) { ok = false; break; }
+    }
+  }
+  if (!ok) return;
+  const list = special ? SPECIAL_EMOJIS : FOOD_EMOJIS;
+  foods.push({
+    x, y,
+    emoji: list[Math.floor(Math.random() * list.length)],
+    size: special ? 34 : 28 + Math.random() * 10,
+    value: special ? 3 : 1,
+    life: special ? 6 : 11,
+    t: 0,
+    special,
+  });
+  const maxFood = 10 + numPlayers * 3;
+  if (foods.length > maxFood) foods.splice(0, foods.length - maxFood);
+}
+
+/* ==================== HIỆU ỨNG ==================== */
+function burst(x, y, color, n = 10) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 60 + Math.random() * 180;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: 0.6 + Math.random() * 0.5, t: 0, color, size: 3 + Math.random() * 4 });
+  }
+}
+function addRing(x, y, maxR, color) { rings.push({ x, y, maxR, color, t: 0 }); }
+function addFloat(text, x, y, color, size = 18) { floats.push({ text, x, y, color, size, t: 0, life: 1.5 }); }
+
+/* ==================== ĂN & LÊN CẤP ==================== */
+function eatFood(p, f) {
+  p.roundScore += f.value;
+  p.progress += f.value;
+  burst(f.x, f.y, p.color, f.special ? 22 : 10);
+  if (f.special) {
+    sSpecial();
+    addRing(f.x, f.y, 70, '#ffd700');
+    addFloat('+' + f.value, f.x, f.y - 20, '#ffd700', 20);
+  } else {
+    sEat();
+  }
+}
+
+function checkLevelUp(p) {
+  let leveled = false;
+  while (p.progress >= reqFor(p.level)) {
+    p.progress -= reqFor(p.level);
+    p.level++;
+    p.speed = Math.min(420, p.speed + 10);
+    p.size = Math.min(62, p.size + 2);
+    leveled = true;
+  }
+  if (leveled) {
+    sLevel();
+    addRing(p.x, p.y, 120, p.color);
+    burst(p.x, p.y, p.color, 26);
+    addFloat(p.name + ': CẤP ' + p.level, p.x, p.y - p.size - 40, p.color, 26);
+  }
+}
+
+/* ==================== AI ĐIỀU KHIỂN MÈO ==================== */
+function pickAITarget(p) {
+  // Chọn mồi gần nhất, ưu tiên mồi đặc biệt (⭐🐠)
+  let best = null, bestScore = Infinity;
+  for (const f of foods) {
+    const d = Math.hypot(f.x - p.x, f.y - p.y);
+    const score = f.special ? d * 0.65 : d;
+    if (score < bestScore) { bestScore = score; best = f; }
+  }
+  return best;
+}
+
+function updateAI(p, dt) {
+  // Đổi mục tiêu định kỳ, có chút ngẫu nhiên cho tự nhiên
+  p.aiTimer -= dt;
+  if (!p.aiTarget || p.aiTimer <= 0) {
+    p.aiTimer = 0.5 + Math.random() * 0.9;
+    p.aiTarget = pickAITarget(p);
+  }
+  if (p.aiTarget) {
+    const dx = p.aiTarget.x - p.x, dy = p.aiTarget.y - p.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 8) {
+      // Chậm hơn người chơi một chút để công bằng
+      const sp = p.speed * 0.85 * (0.92 + Math.random() * 0.16);
+      p.x += (dx / d) * sp * dt;
+      p.y += (dy / d) * sp * dt;
+      p.moving = true;
+    } else {
+      p.moving = false;
+      p.aiTarget = null;
+    }
+  } else {
+    p.moving = false;
+  }
+  p.x = Math.max(p.size / 2, Math.min(W - p.size / 2, p.x));
+  p.y = Math.max(p.size / 2, Math.min(H - p.size / 2, p.y));
+  p.bob += dt * (p.moving ? 12 : 6);
+}
+
+/* ==================== CẬP NHẬT ==================== */
+function update(dt) {
+  time += dt;
+
+  if (state === 'countdown') {
+    countdown -= dt;
+    const ci = Math.ceil(countdown);
+    if (ci !== lastCountInt && ci > 0) { lastCountInt = ci; sCount(); }
+    if (countdown <= 0) {
+      state = 'playing';
+      countdown = ROUND_TIME;
+      lastCountInt = -1;
+      sGo();
+    }
+  } else if (state === 'playing') {
+    // Di chuyển từng người chơi (AI tự chơi, người dùng gõ phím)
+    for (const p of players) {
+      if (p.isAI) { updateAI(p, dt); continue; }
+      let dx = 0, dy = 0;
+      if (keys[p.keys.left]) dx -= 1;
+      if (keys[p.keys.right]) dx += 1;
+      if (keys[p.keys.up]) dy -= 1;
+      if (keys[p.keys.down]) dy += 1;
+      if (dx || dy) {
+        const len = Math.hypot(dx, dy);
+        p.x += (dx / len) * p.speed * dt;
+        p.y += (dy / len) * p.speed * dt;
+        p.moving = true;
+      } else {
+        p.moving = false;
+      }
+      p.x = Math.max(p.size / 2, Math.min(W - p.size / 2, p.x));
+      p.y = Math.max(p.size / 2, Math.min(H - p.size / 2, p.y));
+      p.bob += dt * (p.moving ? 12 : 6);
+    }
+
+    // Thả mồi
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnFood();
+      spawnTimer = spawnIntervalFor(numPlayers);
+    }
+
+    // Mồi & va chạm
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const f = foods[i];
+      f.t += dt;
+      if (f.t >= f.life) { foods.splice(i, 1); continue; }
+      for (const p of players) {
+        const d = Math.hypot(f.x - p.x, f.y - p.y);
+        if (d < (p.size + f.size) / 2 * 0.7) {
+          eatFood(p, f);
+          foods.splice(i, 1);
+          checkLevelUp(p);
+          break;
+        }
+      }
+    }
+
+    // Hết giờ vòng
+    countdown -= dt;
+    if (countdown <= 0) endRound();
+  }
+
+  // Hiệu ứng luôn chạy
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.t += dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vy += 300 * dt; p.vx *= 0.9; p.vy *= 0.98;
+    if (p.t >= p.life) particles.splice(i, 1);
+  }
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i];
+    r.t += dt;
+    if (r.t >= 0.5) rings.splice(i, 1);
+  }
+  for (let i = floats.length - 1; i >= 0; i--) {
+    const fl = floats[i];
+    fl.t += dt;
+    fl.y -= 42 * dt;
+    if (fl.t >= fl.life) floats.splice(i, 1);
+  }
+  for (const c of clouds) {
+    c.x += c.v * dt;
+    if (c.x > W + 160) c.x = -160;
+  }
+}
+let spawnTimer = 1;
+
+/* ==================== VẼ ==================== */
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawEmoji(e, x, y, size, alpha = 1) {
+  ctx.globalAlpha = alpha;
+  ctx.font = size + 'px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(e, x, y);
+  ctx.globalAlpha = 1;
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#bfe8a8');
+  g.addColorStop(0.7, '#d8f0b8');
+  g.addColorStop(1, '#f0e6b8');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const sun = ctx.createRadialGradient(W - 110, 90, 10, W - 110, 90, 110);
+  sun.addColorStop(0, 'rgba(255,220,120,0.9)');
+  sun.addColorStop(1, 'rgba(255,220,120,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(W - 240, 0, 240, 240);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  for (const c of clouds) {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 26 * c.s, 0, Math.PI * 2);
+    ctx.arc(c.x + 26 * c.s, c.y - 10 * c.s, 20 * c.s, 0, Math.PI * 2);
+    ctx.arc(c.x + 52 * c.s, c.y, 24 * c.s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = 'rgba(90,160,70,0.55)';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < grass.length; i++) {
+    const g = grass[i];
+    const s = Math.sin(time * 1.4 + g.sway) * 2;
+    ctx.beginPath();
+    ctx.moveTo(g.x, g.y);
+    ctx.quadraticCurveTo(g.x + s * 0.4, g.y - g.h * 0.6, g.x + s, g.y - g.h);
+    ctx.stroke();
+  }
+
+  for (const f of flowers) {
+    drawEmoji(f.e, f.x + Math.sin(time * 1.2 + f.sway) * 1.5, f.y, f.s, 0.85);
+  }
+}
+
+function drawBar(p) {
+  const bw = Math.min(110, 66 + p.level * 5); // thanh "nâng cấp": rộng dần theo cấp
+  const bh = 13;
+  const bx = p.x - bw / 2;
+  const by = p.y - p.size * 0.85 - 26;
+  const req = reqFor(p.level);
+  const pct = Math.min(p.progress / req, 1);
+  const pulse = p.progress >= req - 1 ? 1 + Math.sin(time * 12) * 0.06 : 1;
+
+  roundRect(bx - 2, by - 2, bw + 4, bh + 4, 8);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fill();
+
+  roundRect(bx, by, bw, bh, 6);
+  ctx.fillStyle = 'rgba(20,30,20,0.55)';
+  ctx.fill();
+
+  const fw = Math.max(4, (bw - 6) * pct * pulse);
+  roundRect(bx + 3, by + 3, fw, bh - 6, 4);
+  ctx.fillStyle = p.color;
+  ctx.fill();
+
+  roundRect(bx + 3, by + 3, fw, (bh - 6) / 2, 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.fill();
+
+  // Huy hiệu cấp độ
+  const rx = bx - 13, ry = by + bh / 2;
+  ctx.beginPath();
+  ctx.arc(rx, ry, 10, 0, Math.PI * 2);
+  ctx.fillStyle = p.color;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = '700 11px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(p.level), rx, ry + 0.5);
+
+  // Sao khi lên cấp cao (trang trí thanh)
+  if (p.level >= 3) {
+    const stars = Math.min(p.level, 5);
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    for (let i = 0; i < stars; i++) {
+      ctx.fillText('★', bx + 10 + i * 10, by - 8);
+    }
+  }
+
+  // Số mồi còn thiếu
+  ctx.font = '600 10px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.textAlign = 'left';
+  const left = Math.max(0, req - p.progress);
+  ctx.fillText('còn ' + left, bx + bw + 8, by + bh / 2 + 0.5);
+}
+
+function drawPlayer(p) {
+  // Vòng màu quanh mèo để phân biệt người chơi
+  const glow = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, p.size * 1.15);
+  glow.addColorStop(0, hexToRgba(p.color, 0.28));
+  glow.addColorStop(1, hexToRgba(p.color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.size * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tilt = p.moving ? (p.bob * 0.02) : Math.sin(time * 2 + p.x) * 0.03;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(tilt);
+  const bobY = p.moving ? Math.abs(Math.sin(p.bob)) * -3 : Math.sin(p.bob) * 1.5;
+  drawEmoji(p.emojis[(p.level - 1) % p.emojis.length], 0, bobY, p.size);
+  ctx.restore();
+
+  // Tên người chơi
+  ctx.font = '700 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.strokeText(p.name, p.x, p.y - p.size - 8);
+  ctx.fillStyle = p.color;
+  ctx.fillText(p.name + (p.isAI ? ' 🤖' : ''), p.x, p.y - p.size - 8);
+}
+
+function hexToRgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+}
+
+function drawFoods() {
+  for (const f of foods) {
+    const remain = f.life - f.t;
+    let alpha = 1;
+    if (remain < 2.5) alpha = 0.25 + 0.75 * Math.abs(Math.sin(f.t * 10));
+    const bobY = Math.sin(f.t * 4 + f.x) * 3;
+
+    if (f.special) {
+      const pulse = 1 + Math.sin(time * 6) * 0.08;
+      const g = ctx.createRadialGradient(f.x, f.y, 2, f.x, f.y, f.size * pulse);
+      g.addColorStop(0, 'rgba(255,215,0,0.55)');
+      g.addColorStop(1, 'rgba(255,215,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.size * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    drawEmoji(f.emoji, f.x, f.y + bobY, f.size, alpha);
+  }
+}
+
+function drawEffects() {
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * (1 - p.t / p.life), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  for (const r of rings) {
+    const k = r.t / 0.5;
+    ctx.strokeStyle = r.color;
+    ctx.globalAlpha = 1 - k;
+    ctx.lineWidth = 4 * (1 - k) + 1;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, 10 + r.maxR * k, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  for (const fl of floats) {
+    ctx.globalAlpha = Math.max(0, 1 - fl.t / fl.life);
+    ctx.font = '800 ' + fl.size + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.strokeText(fl.text, fl.x, fl.y);
+    ctx.fillStyle = fl.color;
+    ctx.fillText(fl.text, fl.x, fl.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function chip(x, y, text, bg, fg = '#fff', size = 13) {
+  ctx.font = '700 ' + size + 'px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 22;
+  roundRect(x, y, w, 26, 13);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + 11, y + 14);
+  return w;
+}
+
+function drawHUD() {
+  // Điểm từng người chơi (bên trái, 2 cột nếu đông)
+  let x = 14, y = 14;
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    if (i === 2) { x = W / 2 + 14; y = 14; }
+    const w = chip(x, y, p.name + (p.isAI ? ' 🤖' : '') + ' 🍽️ ' + p.roundScore + ' 🏅 ' + p.matchScore, hexToRgba(p.color, 0.92));
+    void w;
+    y += 34;
+  }
+
+  // Vòng & thời gian (giữa trên)
+  const t = state === 'playing' || state === 'countdown' ? Math.max(0, Math.ceil(countdown)) : '—';
+  chip(W / 2 - 60, 14, 'Vòng ' + round + ' • ⏱ ' + t, 'rgba(0,0,0,0.45)');
+
+  // Gợi ý (mờ dần)
+  const hint = 'M: bật/tắt âm thanh' + (muted ? ' (đang tắt)' : '');
+  let a = 1;
+  if (time > 9) a = Math.max(0, 1 - (time - 9) / 1.5);
+  if (a > 0) {
+    ctx.globalAlpha = a;
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.strokeText(hint, W / 2, H - 22);
+    ctx.fillStyle = '#3a4a2a';
+    ctx.fillText(hint, W / 2, H - 22);
+    ctx.globalAlpha = 1;
+  }
+
+  // Vignette
+  const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.75);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(0,0,0,0.14)');
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, W, H);
+}
+
+/* ==================== MÀN HÌNH ==================== */
+function overlay(fn) {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, W, H);
+  fn();
+}
+
+function bigText(text, y, size, color = '#fff') {
+  ctx.font = '800 ' + size + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.strokeText(text, W / 2, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, W / 2, y);
+}
+
+function drawMenu() {
+  overlay(() => {
+    const cx = W / 2;
+    const titleSize = Math.min(40, W * 0.08);
+    const subSize = Math.min(15, W / 48);
+    const rowH = 34;
+    // Khối nội dung được căn giữa theo chiều cao màn hình
+    const blockH = titleSize + 10 + 22 + 16 + 52 + 22 + numPlayers * (rowH + 2) + 12 + 16;
+    let y = (H - blockH) / 2;
+
+    bigText('🐱 MÈO ĂN MỒI', y, titleSize, '#ffd93d');
+    y += titleSize + 10;
+
+    ctx.font = '600 ' + subSize + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fillText('Chọn số người chơi • bấm 👤/🤖 để đổi thành AI', cx, y);
+    y += 22 + 16;
+
+    // Nút số người chơi (co giãn theo bề rộng màn hình)
+    menuButtons = [];
+    const gap = 22;
+    const bw = Math.min(120, Math.max(84, (W - 60 - 2 * gap) / 3));
+    const bh = 52;
+    const total = 3 * bw + 2 * gap;
+    let bx = cx - total / 2;
+    for (let i = 0; i < 3; i++) {
+      const n = i + 2;
+      const x = bx + i * (bw + gap);
+      menuButtons.push({ type: 'players', n, x, y, w: bw, h: bh });
+      roundRect(x, y, bw, bh, 14);
+      ctx.fillStyle = PLAYER_DEFS[i].color;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 22px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(n + ' người', x + bw / 2, y + bh / 2 - 8);
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.fillText('phím ' + n, x + bw / 2, y + bh / 2 + 16);
+    }
+    y += bh + 22;
+
+    // Danh sách người chơi: mỗi hàng có nút 👤 Người / 🤖 AI
+    for (let i = 0; i < numPlayers; i++) {
+      const p = PLAYER_DEFS[i];
+      const isHuman = i === 0 || humanSlots[i];
+      const rowY = y + i * (rowH + 2);
+
+      ctx.textAlign = 'left';
+      ctx.font = '700 15px system-ui, sans-serif';
+      ctx.fillStyle = p.color;
+      ctx.fillText('● ', cx - 150, rowY + rowH / 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillText(p.name, cx - 122, rowY + rowH / 2);
+
+      ctx.font = '600 13px system-ui, sans-serif';
+      const hintX = cx - 122 + ctx.measureText(p.name).width + 18;
+      if (isHuman) {
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText(p.hint, hintX, rowY + rowH / 2);
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillText('🤖 AI', hintX, rowY + rowH / 2);
+      }
+
+      if (i > 0) {
+        const tw = 96, th = 28;
+        const tx = cx + 88, ty = rowY + (rowH - th) / 2;
+        menuButtons.push({ type: 'aiToggle', idx: i, x: tx, y: ty, w: tw, h: th });
+        roundRect(tx, ty, tw, th, 14);
+        ctx.fillStyle = isHuman ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.35)';
+        ctx.fill();
+        if (isHuman) { ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+        ctx.fillStyle = isHuman ? '#fff' : 'rgba(255,255,255,0.8)';
+        ctx.font = '700 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(isHuman ? '👤 Người' : '🤖 AI', tx + tw / 2, ty + th / 2);
+      } else {
+        ctx.font = '700 13px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText('👤 Bạn', cx + 88, rowY + rowH / 2);
+      }
+    }
+    y += numPlayers * (rowH + 2) + 12;
+
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillText('Mỗi vòng ' + ROUND_TIME + ' giây • Thắng ' + MATCH_WINS + ' vòng là vô địch', cx, y);
+  });
+}
+
+function drawCountdown() {
+  const n = Math.ceil(countdown);
+  if (n > 0 && n <= 3) {
+    bigText(String(n), H * 0.4, 90, n === 1 ? '#ff6b6b' : '#fff');
+  }
+  if (countdown <= 0.6) bigText('🐾 ĐI!', H * 0.4, 64, '#ffd93d');
+}
+
+function drawRoundEnd() {
+  overlay(() => {
+    bigText('⏰ HẾT GIỜ!', H * 0.2, 44, '#ffd93d');
+    let winner = null, best = -1, draw = false;
+    for (const p of players) {
+      if (p.roundScore > best) { best = p.roundScore; winner = p; draw = false; }
+      else if (p.roundScore === best && p.roundScore > 0) draw = true;
+    }
+    if (draw || !winner) {
+      bigText('Hòa vòng này!', H * 0.3, 30, '#fff');
+    } else {
+      bigText(winner.name + ' thắng vòng! 🎉', H * 0.3, 30, winner.color);
+    }
+
+    // Bảng điểm
+    ctx.font = '700 18px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      const y = H * 0.42 + i * 34;
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.name + ': ' + p.roundScore + ' mồi' + ' (🏅 ' + p.matchScore + ')', W / 2, y);
+    }
+
+    bigText('Nhấn phím bất kỳ hoặc chạm để sang vòng ' + (round + 1), H * 0.42 + players.length * 34 + 30, 20, 'rgba(255,255,255,0.9)');
+  });
+}
+
+function drawMatchEnd() {
+  overlay(() => {
+    bigText('🏆 KẾT THÚC TRẬN ĐẤU! 🏆', H * 0.2, 40, '#ffd93d');
+    const champ = players.find(p => p.matchScore >= MATCH_WINS);
+    if (champ) bigText(champ.name + ' VÔ ĐỊCH!', H * 0.32, 46, champ.color);
+    else bigText('Hòa cả trận!', H * 0.32, 46, '#fff');
+
+    ctx.font = '700 18px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.name + ': ' + p.matchScore + ' vòng thắng', W / 2, H * 0.46 + i * 34);
+    }
+
+    // Nút chơi lại
+    const bw = 200, bh = 50;
+    const bx = W / 2 - bw / 2, by = H * 0.46 + players.length * 34 + 20;
+    menuButtons = [{ x: bx, y: by, w: bw, h: bh, n: numPlayers, restart: true }];
+    roundRect(bx, by, bw, bh, 14);
+    ctx.fillStyle = '#6bcb77';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 20px system-ui, sans-serif';
+    ctx.fillText('🔄 Chơi lại', W / 2, by + bh / 2);
+
+    bigText('Hoặc nhấn phím bất kỳ để về menu', by + bh + 26, 16, 'rgba(255,255,255,0.8)');
+  });
+}
+
+/* ==================== VÒNG LẶP ==================== */
+function draw() {
+  drawBackground();
+  if (state !== 'menu') {
+    drawFoods();
+    for (const p of players) { drawPlayer(p); drawBar(p); }
+    drawEffects();
+    drawHUD();
+  }
+
+  if (state === 'menu') drawMenu();
+  if (state === 'countdown') drawCountdown();
+  if (state === 'roundEnd') drawRoundEnd();
+  if (state === 'matchEnd') drawMatchEnd();
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// Tự động mở ô nhập tên ngay khi vào game
+nameQueue = [0];
+nameNext();
+</script>
+</body>
+</html>
