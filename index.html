@@ -51,6 +51,25 @@
     cursor: pointer;
   }
   .nameHint { font: 600 11px system-ui, sans-serif; color: #9a8a6a; margin-top: 10px; }
+  .onlineBtns { display: flex; gap: 8px; justify-content: center; margin-top: 12px; flex-wrap: wrap; }
+  .onlineBtns button { font: 700 14px system-ui, sans-serif; color: #fff; border: none; border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  #onlineCreate { background: #6bcb77; }
+  #onlineJoinBtn { background: #4d96ff; }
+  #onlineStart { background: #6bcb77; }
+  #onlineLeave { background: #9aa0a6; }
+  #onlinePanel input {
+    width: 100%; box-sizing: border-box;
+    font: 600 15px system-ui, sans-serif;
+    padding: 9px 10px;
+    border: 2px solid #ccc;
+    border-radius: 10px;
+    outline: none;
+    text-align: center;
+    margin-bottom: 8px;
+    user-select: text; -webkit-user-select: text;
+  }
+  .roomCode { font: 800 30px system-ui, sans-serif; letter-spacing: 4px; text-align: center; margin: 8px 0; color: #3a4a2a; }
+  #onlinePlayers { font: 600 13px system-ui, sans-serif; color: #7a6a4a; margin-bottom: 4px; }
 </style>
 </head>
 <body>
@@ -62,6 +81,30 @@
     <input id="nameInput" maxlength="14" autocomplete="off" />
     <div><button id="nameOk">OK</button></div>
     <div class="nameHint">Enter để lưu • Esc để bỏ qua</div>
+  </div>
+</div>
+<div id="onlinePanel" class="hidden">
+  <div class="nameBox">
+    <div id="onlineTitle" style="font:800 18px system-ui,sans-serif;margin-bottom:10px;">🌐 Chơi online</div>
+    <div id="onlineJoin">
+      <input id="onlineName" maxlength="14" autocomplete="off" placeholder="Tên của bạn" />
+      <input id="onlineRoomCode" maxlength="4" autocomplete="off" placeholder="Mã phòng của bạn bè" />
+      <div class="onlineBtns">
+        <button id="onlineJoinBtn">🚪 Vào phòng</button>
+        <button id="onlineCreate">➕ Tạo phòng mới</button>
+      </div>
+      <div class="nameHint">Nhập mã phòng bạn bè gửi để chơi cùng — dù ở xa cũng được!</div>
+      <div id="onlineStatus" class="nameHint"></div>
+    </div>
+    <div id="onlineRoom" class="hidden">
+      <div class="roomCode" id="onlineCode"></div>
+      <div id="onlinePlayers" class="nameHint"></div>
+      <div class="onlineBtns">
+        <button id="onlineStart" class="hidden">▶ Bắt đầu</button>
+        <button id="onlineLeave">Thoát phòng</button>
+      </div>
+      <div class="nameHint">Chia sẻ mã phòng cho bạn bè! Mỗi người mở cùng link này trên máy của họ.</div>
+    </div>
   </div>
 </div>
 <script>
@@ -256,6 +299,210 @@ nameInput.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { e.preventDefault(); closeNameDialog(); nameNext(); }
 });
 
+/* ==================== CHƠI ONLINE (WebSocket) ==================== */
+const FIELD_W = 1000, FIELD_H = 600; // sân chơi do máy chủ quy định
+let gameMode = 'local'; // 'local' | 'online'
+const online = {
+  ws: null, room: null, mySlot: 0, host: false,
+  active: false, timer: 0,
+  scale: 1, offX: 0, offY: 0,
+};
+let autoOnline = false; // tự mở màn hình nhập mã phòng khi vào game
+
+const onlinePanel = document.getElementById('onlinePanel');
+const onlineName = document.getElementById('onlineName');
+const onlineRoomCode = document.getElementById('onlineRoomCode');
+const onlineCreate = document.getElementById('onlineCreate');
+const onlineJoinBtn = document.getElementById('onlineJoinBtn');
+const onlineStart = document.getElementById('onlineStart');
+const onlineLeave = document.getElementById('onlineLeave');
+const onlineStatus = document.getElementById('onlineStatus');
+const onlineJoin = document.getElementById('onlineJoin');
+const onlineRoom = document.getElementById('onlineRoom');
+const onlineCode = document.getElementById('onlineCode');
+const onlinePlayers = document.getElementById('onlinePlayers');
+
+let toastTimer = null;
+function showToast(text) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    el.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;font:700 14px system-ui,sans-serif;padding:10px 18px;border-radius:20px;z-index:20;';
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+}
+
+function isPanelOpen() { return isNaming() || !onlinePanel.classList.contains('hidden'); }
+
+function openOnlinePanel() {
+  if (isNaming()) { closeNameDialog(); nameQueue = []; }
+  if (location.protocol === 'file:') {
+    onlinePanel.classList.remove('hidden');
+    onlineStatus.textContent = 'Chơi online cần mở game qua server: cài Node.js, chạy "npm install && npm start", rồi mở http://localhost:3000';
+    return;
+  }
+  onlineName.value = playerNames[0] && playerNames[0] !== 'Mèo 1' ? playerNames[0] : '';
+  onlinePanel.classList.remove('hidden');
+  onlineJoin.classList.remove('hidden');
+  onlineRoom.classList.add('hidden');
+  if (online.ws && online.ws.readyState === 1) {
+    onlineStatus.textContent = 'Đã kết nối! Tạo phòng hoặc nhập mã phòng.';
+  } else {
+    onlineStatus.textContent = 'Đang kết nối máy chủ…';
+    if (!online.ws) connectOnline();
+  }
+  onlineName.focus();
+}
+
+function connectOnline() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  online.ws = new WebSocket(proto + '://' + location.host);
+  online.ws.onopen = () => {
+    onlineStatus.textContent = 'Đã kết nối! Tạo phòng hoặc nhập mã phòng.';
+    if (autoOnline && !online.active) { autoOnline = false; openOnlinePanel(); }
+  };
+  online.ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    handleServerMsg(m);
+  };
+  online.ws.onclose = () => {
+    if (online.active) {
+      online.active = false;
+      gameMode = 'local';
+      state = 'menu';
+      showToast('Mất kết nối máy chủ.');
+    }
+    online.ws = null;
+  };
+  online.ws.onerror = () => { onlineStatus.textContent = 'Không kết nối được máy chủ.'; };
+}
+
+function handleServerMsg(m) {
+  if (m.type === 'joined') {
+    online.mySlot = m.slot;
+    playerNames[m.slot] = m.name;
+  } else if (m.type === 'lobby') {
+    online.room = m.room;
+    online.active = true;
+    gameMode = 'online';
+    state = 'menu'; // phòng chờ: hiện menu phía sau
+    onlineCode.textContent = 'Mã phòng: ' + m.room;
+    onlinePlayers.textContent = '👥 ' + m.players.map(p => p.name + (p.slot === online.mySlot ? ' (bạn)' : '')).join(' • ');
+    online.host = m.players.length > 0 && m.players[0].slot === online.mySlot;
+    onlineStart.classList.toggle('hidden', !(online.host && m.players.length >= 2));
+    onlineStart.textContent = '▶ Bắt đầu (' + m.players.length + ' người)';
+    onlineJoin.classList.add('hidden');
+    onlineRoom.classList.remove('hidden');
+  } else if (m.type === 'state') {
+    if (!online.active) return;
+    syncServerState(m);
+  } else if (m.type === 'error') {
+    onlineStatus.textContent = m.message;
+    showToast(m.message);
+  }
+}
+
+function syncServerState(m) {
+  const s = online.scale = Math.min(W / FIELD_W, H / FIELD_H);
+  const ox = online.offX = (W - FIELD_W * s) / 2;
+  const oy = online.offY = (H - FIELD_H * s) / 2;
+  const X = (v) => ox + v * s;
+  const Y = (v) => oy + v * s;
+
+  players = m.players.map(p => ({
+    ...PLAYER_DEFS[p.slot],
+    name: p.name,
+    isAI: false,
+    x: X(p.x), y: Y(p.y),
+    size: p.size, level: p.level, progress: p.progress,
+    roundScore: p.roundScore, matchScore: p.matchScore,
+  }));
+  foods = m.foods.map(f => ({
+    x: X(f.x), y: Y(f.y),
+    emoji: f.e, size: f.size, special: !!f.special,
+    value: f.special ? 3 : 1, life: f.life, t: f.t,
+  }));
+  round = m.round;
+  online.timer = m.timer;
+  countdown = m.timer;
+  state = m.phase === 'countdown' ? 'countdown' :
+          m.phase === 'playing' ? 'playing' :
+          m.phase === 'roundEnd' ? 'roundEnd' :
+          m.phase === 'matchEnd' ? 'matchEnd' : state;
+
+  if (state === 'countdown' || state === 'playing') onlinePanel.classList.add('hidden');
+
+  for (const f of m.fx || []) {
+    if (f.type === 'eat') {
+      burst(X(f.x), Y(f.y), f.color, f.special ? 22 : 10);
+      if (f.slot === online.mySlot) { if (f.special) sSpecial(); else sEat(); }
+    } else if (f.type === 'level') {
+      addRing(X(f.x), Y(f.y), 120, f.color);
+      burst(X(f.x), Y(f.y), f.color, 26);
+      addFloat(f.name + ': CẤP ' + f.level, X(f.x), Y(f.y) - 60, f.color, 26);
+      if (f.slot === online.mySlot) sLevel();
+    } else if (f.type === 'roundEnd') {
+      sEnd();
+    }
+  }
+}
+
+function myDir() {
+  // Online: ai cũng dùng WASD hoặc mũi tên trên máy của mình
+  let dx = 0, dy = 0;
+  if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+  if (keys['KeyW'] || keys['ArrowUp']) dy -= 1;
+  if (keys['KeyS'] || keys['ArrowDown']) dy += 1;
+  return { x: dx, y: dy };
+}
+
+onlineCreate.addEventListener('click', () => {
+  const name = onlineName.value.trim().slice(0, 14) || 'Mèo';
+  if (online.ws && online.ws.readyState === 1) {
+    online.ws.send(JSON.stringify({ type: 'create', name }));
+  } else {
+    onlineStatus.textContent = 'Chưa kết nối được máy chủ.';
+  }
+});
+onlineJoinBtn.addEventListener('click', () => {
+  const name = onlineName.value.trim().slice(0, 14) || 'Mèo';
+  const room = onlineRoomCode.value.trim().toUpperCase();
+  if (!room) { onlineStatus.textContent = 'Nhập mã phòng.'; return; }
+  if (online.ws && online.ws.readyState === 1) {
+    online.ws.send(JSON.stringify({ type: 'join', name, room }));
+  } else {
+    onlineStatus.textContent = 'Chưa kết nối được máy chủ.';
+  }
+});
+onlineStart.addEventListener('click', () => {
+  if (online.ws && online.ws.readyState === 1) online.ws.send(JSON.stringify({ type: 'start' }));
+});
+onlineLeave.addEventListener('click', () => {
+  online.active = false;
+  gameMode = 'local';
+  onlinePanel.classList.add('hidden');
+  if (online.ws) online.ws.close();
+});
+onlineName.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    if (onlineRoom.classList.contains('hidden')) {
+      onlineRoomCode.value.trim() ? onlineJoinBtn.click() : onlineCreate.click();
+    }
+  } else if (e.key === 'Escape') { onlinePanel.classList.add('hidden'); }
+});
+onlineRoomCode.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') onlineJoinBtn.click();
+});
+
 function allKeysOf(p) {
   return [p.keys.up, p.keys.down, p.keys.left, p.keys.right];
 }
@@ -265,7 +512,8 @@ window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyM') { muted = !muted; return; }
-  if (isNaming()) return; // đang gõ tên thì bỏ qua phím điều khiển game
+  if (isPanelOpen()) return; // đang gõ tên / ở phòng chờ online
+  if (gameMode === 'online') return; // online: phím chỉ gửi lệnh di chuyển
 
   if (state === 'menu') {
     if (e.code === 'Digit2' || e.code === 'Numpad2') beginMatch(2);
@@ -281,12 +529,13 @@ window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 window.addEventListener('pointerdown', (e) => {
   ensureAudio();
-  if (isNaming()) return;
+  if (isPanelOpen()) return;
   if (state === 'menu') {
     const x = e.clientX, y = e.clientY;
     for (const b of menuButtons) {
       if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
         if (b.type === 'aiToggle') { humanSlots[b.idx] = !humanSlots[b.idx]; return; }
+        if (b.type === 'online') { openOnlinePanel(); return; }
         beginMatch(b.n);
         return;
       }
@@ -503,6 +752,16 @@ function updateAI(p, dt) {
 function update(dt) {
   time += dt;
 
+  if (gameMode === 'online') {
+    // Gửi hướng di chuyển cho máy chủ, mọi thứ khác do máy chủ quyết
+    if (online.active && online.ws && online.ws.readyState === 1) {
+      const d = myDir();
+      online.ws.send(JSON.stringify({ type: 'input', dir: d }));
+    }
+    updateFxAndClouds(dt);
+    return;
+  }
+
   if (state === 'countdown') {
     countdown -= dt;
     const ci = Math.ceil(countdown);
@@ -563,7 +822,11 @@ function update(dt) {
     if (countdown <= 0) endRound();
   }
 
-  // Hiệu ứng luôn chạy
+  updateFxAndClouds(dt);
+}
+let spawnTimer = 1;
+
+function updateFxAndClouds(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.t += dt;
@@ -587,7 +850,6 @@ function update(dt) {
     if (c.x > W + 160) c.x = -160;
   }
 }
-let spawnTimer = 1;
 
 /* ==================== VẼ ==================== */
 function roundRect(x, y, w, h, r) {
@@ -876,7 +1138,7 @@ function drawMenu() {
     const subSize = Math.min(15, W / 48);
     const rowH = 34;
     // Khối nội dung được căn giữa theo chiều cao màn hình
-    const blockH = titleSize + 10 + 22 + 16 + 52 + 22 + numPlayers * (rowH + 2) + 12 + 16;
+    const blockH = titleSize + 10 + 22 + 16 + 52 + 22 + numPlayers * (rowH + 2) + 14 + 44 + 12 + 16;
     let y = (H - blockH) / 2;
 
     bigText('🐱 MÈO ĂN MỒI', y, titleSize, '#ffd93d');
@@ -957,7 +1219,21 @@ function drawMenu() {
         ctx.fillText('👤 Bạn', cx + 88, rowY + rowH / 2);
       }
     }
-    y += numPlayers * (rowH + 2) + 12;
+    y += numPlayers * (rowH + 2) + 14;
+
+    // Nút chơi online
+    const ow = Math.min(260, W - 60), oh = 44;
+    const ox = cx - ow / 2;
+    menuButtons.push({ type: 'online', x: ox, y, w: ow, h: oh });
+    roundRect(ox, y, ow, oh, 14);
+    ctx.fillStyle = '#4d96ff';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 17px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🌐 Chơi online (mỗi người một máy)', ox + ow / 2, y + oh / 2);
+    y += oh + 12;
 
     ctx.font = '600 13px system-ui, sans-serif';
     ctx.textAlign = 'center';
@@ -999,7 +1275,12 @@ function drawRoundEnd() {
       ctx.fillText(p.name + ': ' + p.roundScore + ' mồi' + ' (🏅 ' + p.matchScore + ')', W / 2, y);
     }
 
-    bigText('Nhấn phím bất kỳ hoặc chạm để sang vòng ' + (round + 1), H * 0.42 + players.length * 34 + 30, 20, 'rgba(255,255,255,0.9)');
+    const promptY = H * 0.42 + players.length * 34 + 30;
+    if (gameMode === 'online') {
+      bigText('Vòng tiếp theo bắt đầu sau ' + Math.max(1, Math.ceil(online.timer)) + ' giây', promptY, 20, 'rgba(255,255,255,0.9)');
+    } else {
+      bigText('Nhấn phím bất kỳ hoặc chạm để sang vòng ' + (round + 1), promptY, 20, 'rgba(255,255,255,0.9)');
+    }
   });
 }
 
@@ -1019,24 +1300,41 @@ function drawMatchEnd() {
       ctx.fillText(p.name + ': ' + p.matchScore + ' vòng thắng', W / 2, H * 0.46 + i * 34);
     }
 
-    // Nút chơi lại
+    // Nút chơi lại (chỉ khi chơi cục bộ)
     const bw = 200, bh = 50;
     const bx = W / 2 - bw / 2, by = H * 0.46 + players.length * 34 + 20;
-    menuButtons = [{ x: bx, y: by, w: bw, h: bh, n: numPlayers, restart: true }];
-    roundRect(bx, by, bw, bh, 14);
-    ctx.fillStyle = '#6bcb77';
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.font = '800 20px system-ui, sans-serif';
-    ctx.fillText('🔄 Chơi lại', W / 2, by + bh / 2);
+    if (gameMode !== 'online') {
+      menuButtons = [{ x: bx, y: by, w: bw, h: bh, n: numPlayers, restart: true }];
+      roundRect(bx, by, bw, bh, 14);
+      ctx.fillStyle = '#6bcb77';
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 20px system-ui, sans-serif';
+      ctx.fillText('🔄 Chơi lại', W / 2, by + bh / 2);
+    }
 
-    bigText('Hoặc nhấn phím bất kỳ để về menu', by + bh + 26, 16, 'rgba(255,255,255,0.8)');
+    bigText(gameMode === 'online' ? 'Quay lại phòng chờ sau ' + Math.max(1, Math.ceil(online.timer)) + ' giây' : 'Hoặc nhấn phím bất kỳ để về menu', by + bh + 26, 16, 'rgba(255,255,255,0.8)');
   });
 }
 
 /* ==================== VÒNG LẶP ==================== */
 function draw() {
   drawBackground();
+  if (gameMode === 'online') {
+    // Trạng thái do máy chủ gửi về, chỉ vẽ lại
+    if (state === 'menu') drawMenu();
+    else {
+      drawFoods();
+      for (const p of players) { drawPlayer(p); drawBar(p); }
+      drawEffects();
+      drawHUD();
+      if (state === 'countdown') drawCountdown();
+      if (state === 'roundEnd') drawRoundEnd();
+      if (state === 'matchEnd') drawMatchEnd();
+    }
+    return;
+  }
+
   if (state !== 'menu') {
     drawFoods();
     for (const p of players) { drawPlayer(p); drawBar(p); }
@@ -1060,9 +1358,16 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// Tự động mở ô nhập tên ngay khi vào game
-nameQueue = [0];
-nameNext();
+// Vào game: mở file trực tiếp thì hỏi tên để chơi cục bộ;
+// chạy qua máy chủ thì tự mở màn hình nhập mã phòng (bạn ở xa vào được).
+if (location.protocol === 'file:') {
+  nameQueue = [0];
+  nameNext();
+} else {
+  fetch('api/online').then(r => {
+    if (r.ok) { autoOnline = true; connectOnline(); }
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>

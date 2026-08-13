@@ -1,0 +1,12 @@
+{
+  "name": "meo-an-moi",
+  "version": "1.0.0",
+  "description": "Game Mèo Ăn Mồi – chơi online nhiều người qua WebSocket",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

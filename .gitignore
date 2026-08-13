@@ -1,2 +1,5 @@
 # Freebuff internal data
 .freebuff/
+
+# Node
+node_modules/
